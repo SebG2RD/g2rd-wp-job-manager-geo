@@ -75,15 +75,25 @@ namespace {
 	class WP_Error {
 		private $code;
 		private $message;
-		public function __construct( $code = '', $message = '' ) {
+		private $data = array();
+		public function __construct( $code = '', $message = '', $data = '' ) {
 			$this->code    = $code;
 			$this->message = $message;
+			if ( '' !== $data ) {
+				$this->data = $data;
+			}
 		}
 		public function get_error_code() {
 			return $this->code;
 		}
 		public function get_error_message() {
 			return $this->message;
+		}
+		public function get_error_data() {
+			return $this->data;
+		}
+		public function add_data( $data ) {
+			$this->data = $data;
 		}
 	}
 
@@ -276,6 +286,12 @@ namespace {
 	}
 	function home_url( $path = '' ) {
 		return 'https://example.test' . $path;
+	}
+	function rest_url( $path = '', $scheme = 'rest' ) {
+		return 'https://example.test/wp-json/' . ltrim( (string) $path, '/' );
+	}
+	function rest_ensure_response( $data ) {
+		return $data;
 	}
 	function add_settings_error( $setting, $code, $message, $type = 'error' ) {
 		G2RD_Test_State::$errors[] = array( 'code' => $code, 'type' => $type, 'message' => $message );

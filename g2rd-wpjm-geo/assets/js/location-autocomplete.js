@@ -363,25 +363,39 @@
 				return Promise.resolve( cache[ cacheKey ] );
 			}
 			if ( controller ) {
-				controller.abort();
+				try {
+					controller.abort();
+				} catch ( e ) {
+					// Anciens navigateurs : abort() peut lever ; la requête précédente sera ignorée via requestId.
+				}
 			}
 			controller = 'function' === typeof window.AbortController ? new window.AbortController() : null;
 
-			var params = 'q=' + encodeURIComponent( value ) + '&limit=6&lang=' + encodeURIComponent( settings.lang || 'default' );
-			if ( photonFiltered ) {
-				params += PHOTON_TAGS.map( function ( tag ) {
-					return '&osm_tag=' + encodeURIComponent( tag );
-				} ).join( '' );
+			// Preferer le proxy WordPress (Photon + Nominatim) ; sinon appel Photon direct (tests / config ancienne).
+			var suggestBase = ( settings.suggestUrl || '' ).split( '#' )[ 0 ];
+			var photonBase = ( settings.photonUrl || '' ).split( '#' )[ 0 ];
+			var params;
+			var base;
+			if ( suggestBase ) {
+				base = suggestBase;
+				params = 'q=' + encodeURIComponent( value );
+			} else {
+				base = photonBase;
+				params = 'q=' + encodeURIComponent( value ) + '&limit=6&lang=' + encodeURIComponent( settings.lang || 'default' );
+				if ( photonFiltered ) {
+					params += PHOTON_TAGS.map( function ( tag ) {
+						return '&osm_tag=' + encodeURIComponent( tag );
+					} ).join( '' );
+				}
 			}
-			var base = ( settings.photonUrl || '' ).split( '#' )[ 0 ]; // Fragment retiré, comme côté serveur.
-			var options = { credentials: 'omit' };
+			var options = { credentials: suggestBase ? 'same-origin' : 'omit' };
 			if ( controller ) {
 				options.signal = controller.signal;
 			}
 
 			return window.fetch( base + ( base.indexOf( '?' ) === -1 ? '?' : '&' ) + params, options ).then( function ( response ) {
-				if ( 400 === response.status && photonFiltered ) {
-					// Filtre refusé par le serveur : repli sans filtre, mémorisé pour la page.
+				// Repli sans filtre : uniquement en appel Photon direct (le proxy gère déjà le repli Nominatim).
+				if ( ! suggestBase && 400 === response.status && photonFiltered ) {
 					photonFiltered = false;
 					controller = null;
 					return photonSearch( value );
@@ -390,10 +404,17 @@
 					throw new Error( 'HTTP ' + response.status );
 				}
 				return response.json().then( function ( data ) {
-					var suggestions = fromPhoton( data && data.features, ! photonFiltered );
+					// Proxy : entités déjà filtrées ; Photon direct sans filtre : ne garder que place=*.
+					var suggestions = fromPhoton( data && data.features, ! suggestBase && ! photonFiltered );
 					cache[ cacheKey ] = suggestions;
 					return suggestions;
 				} );
+			} ).catch( function ( error ) {
+				// Annulation volontaire (nouvelle frappe) : ne pas remonter d'AbortError non géré.
+				if ( error && 'AbortError' === error.name ) {
+					return [];
+				}
+				throw error;
 			} );
 		}
 
@@ -432,17 +453,16 @@
 			pending.then( function ( suggestions ) {
 				// Ignore les réponses obsolètes (l'utilisateur a continué à taper).
 				if ( fresh() ) {
-					render( field ? merge( local, suggestions ) : suggestions );
+					render( field ? merge( local, suggestions || [] ) : ( suggestions || [] ) );
 				}
 			} ).catch( function ( error ) {
 				if ( error && 'AbortError' === error.name ) {
 					return; // Requête remplacée par une frappe plus récente.
 				}
-				// Service indisponible ou clé refusée : le champ redevient un simple champ texte (les régions restent proposées).
-				disabled = true;
+				// Échec ponctuel : régions / départements restent proposés ; on retentera Photon/Nominatim à la prochaine frappe.
 				if ( local.length && fresh() ) {
 					render( local );
-				} else {
+				} else if ( fresh() ) {
 					close();
 				}
 			} );
@@ -557,7 +577,7 @@
 		if ( 'google' === source && ! loader ) {
 			return;
 		}
-		if ( 'photon' === source && ( ! window.fetch || ! settings.photonUrl ) ) {
+		if ( 'photon' === source && ( ! window.fetch || ( ! settings.suggestUrl && ! settings.photonUrl ) ) ) {
 			return;
 		}
 		var input = findInput();

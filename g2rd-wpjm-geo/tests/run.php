@@ -562,24 +562,69 @@ $before = count( $urls );
 check( 'texte vague (Remote, Télétravail) : null sans requête', null === $geo->geocode( 'Remote' ) && null === $geo->geocode( 'Télétravail' ) && count( $urls ) === $before && $geo->last_was_cached() );
 check( 'écriture non latine : null sans requête', null === $geo->geocode( '東京' ) && count( $urls ) === $before );
 
-G2RD_Test_State::$http_responder = function () {
+G2RD_Test_State::$http_responder = function ( $method, $url ) {
+	if ( false !== strpos( $url, 'nominatim' ) ) {
+		return array( 'response' => array( 'code' => 503 ), 'body' => '' );
+	}
 	return array( 'response' => array( 'code' => 429 ), 'body' => '' );
 };
+delete_transient( PhotonGeocoder::PHOTON_DOWN );
 $e = $geo->geocode( 'Nancy' );
-check( 'HTTP 429 : WP_Error g2rd_photon_http après un vrai appel', is_wp_error( $e ) && 'g2rd_photon_http' === $e->get_error_code() && false === $geo->last_was_cached() );
-G2RD_Test_State::$http_responder = function () {
+check( 'HTTP 429 Photon puis Nominatim en échec : WP_Error Nominatim', is_wp_error( $e ) && 'g2rd_nominatim_http' === $e->get_error_code() && false === $geo->last_was_cached() );
+G2RD_Test_State::$http_responder = function ( $method, $url ) {
+	if ( false !== strpos( $url, 'nominatim' ) ) {
+		return array( 'response' => array( 'code' => 503 ), 'body' => '' );
+	}
 	return array( 'response' => array( 'code' => 200 ), 'body' => '<html>maintenance</html>' );
 };
-$e = $geo->geocode( 'Nancy' );
-check( 'HTML au lieu de JSON : g2rd_photon_invalid', is_wp_error( $e ) && 'g2rd_photon_invalid' === $e->get_error_code() );
+delete_transient( PhotonGeocoder::PHOTON_DOWN );
+$e = $geo->geocode( 'Nancy2' );
+check( 'HTML Photon puis Nominatim en échec : WP_Error Nominatim', is_wp_error( $e ) && 'g2rd_nominatim_http' === $e->get_error_code() );
 G2RD_Test_State::$http_responder = function ( $method, $url ) {
+	if ( false !== strpos( $url, 'nominatim' ) ) {
+		return array( 'response' => array( 'code' => 503 ), 'body' => '' );
+	}
 	if ( false !== strpos( $url, 'osm_tag' ) ) {
 		return array( 'response' => array( 'code' => 400 ), 'body' => '' );
 	}
 	return array( 'response' => array( 'code' => 400 ), 'body' => '{"message":"Language is not supported. Supported are: default, en, de, fr"}' );
 };
-$e = $geo->geocode( 'Nancy' );
-check( 'HTTP 400 sur la langue : erreur de configuration, pas « introuvable »', is_wp_error( $e ) && 'g2rd_photon_config' === $e->get_error_code() );
+delete_transient( PhotonGeocoder::PHOTON_DOWN );
+$e = $geo->geocode( 'Nancy3' );
+check( 'HTTP 400 Photon (langue) puis Nominatim en échec : WP_Error Nominatim', is_wp_error( $e ) && 'g2rd_nominatim_http' === $e->get_error_code() );
+// Repli Nominatim quand Photon est en panne.
+G2RD_Test_State::$http_responder = function ( $method, $url ) {
+	if ( false !== strpos( $url, 'nominatim' ) ) {
+		return array(
+			'response' => array( 'code' => 200 ),
+			'body'     => wp_json_encode(
+				array(
+					array(
+						'lat'         => '48.6921',
+						'lon'         => '6.1844',
+						'name'        => 'Nancy',
+						'class'       => 'boundary',
+						'type'        => 'administrative',
+						'addresstype' => 'city',
+						'address'     => array(
+							'city'         => 'Nancy',
+							'state'        => 'Grand Est',
+							'country'      => 'France',
+							'country_code' => 'fr',
+							'postcode'     => '54000',
+							'county'       => 'Meurthe-et-Moselle',
+						),
+					),
+				)
+			),
+		);
+	}
+	return array( 'response' => array( 'code' => 429 ), 'body' => '' );
+};
+delete_transient( PhotonGeocoder::PHOTON_DOWN );
+$r = $geo->geocode( 'Nancy' );
+check( 'Photon 429 : repli Nominatim place Nancy', is_array( $r ) && 'Nancy' === $r['city'] && '48.6921' === $r['lat'] );
+delete_transient( PhotonGeocoder::PHOTON_DOWN );
 G2RD_Test_State::$http_responder = function () {
 	return photon_reply( array( photon_feature( 'Greenwich', 'place', 'village', 0.00001, 51.4769, array( 'state' => str_repeat( 'a', 500 ) ) ) ) );
 };
@@ -818,6 +863,7 @@ G2RD_Test_State::$http_responder = function ( $method, $url ) {
 	return photon_reply( array() );
 };
 $before = $sleeps;
+delete_transient( PhotonGeocoder::PHOTON_DOWN ); // la simulation a pu marquer Photon en panne (Brest).
 $run    = $tool->handle( 'run', 0, $rows );
 $st     = array_column( $run['rows'], 'status', 'id' );
 check( 'exécution : Rouen et Brest écrits, Atlantide non trouvée', 'done' === $st[300] && 'done' === $st[303] && 'not_found' === $st[302] && true === $run['done'] );
@@ -970,6 +1016,7 @@ check( 'mode libre : autocomplétion sans dépendance au chargeur Google, avec l
 ( new LocationAutocomplete( $s ) )->enqueue();
 list( $inline, $c ) = g2rd_ac_config();
 check( 'mode libre : Photon en https, langue du site, attribution OpenStreetMap, aucune clé', 'photon' === $c['source'] && 'https://photon.komoot.io/api/' === $c['photonUrl'] && 'fr' === $c['lang'] && false !== strpos( $c['i18n']['poweredBy'], 'OpenStreetMap' ) && false === strpos( $inline, 'SECRET' ) );
+check( 'mode libre : proxy de suggestions WordPress', 'https://example.test/wp-json/g2rd-wpjm-geo/v1/suggest' === $c['suggestUrl'] );
 check( 'mode libre : chargeur Google absent', ! isset( G2RD_Test_State::$enqueued['script:g2rd-wpjm-geo-google-loader'] ) );
 list( $s ) = boot( array( 'provider' => Settings::PROVIDER_GOOGLE, 'browser_api_key' => 'BROWSER' ) );
 G2RD_Test_State::$locale = 'es_ES';
@@ -977,7 +1024,7 @@ G2RD_Test_State::$locale = 'es_ES';
 check( 'mode Google : dépendance au chargeur', array( GoogleAssets::HANDLE_LOADER ) === G2RD_Test_State::$enqueued['register:g2rd-wpjm-geo-autocomplete'] );
 ( new LocationAutocomplete( $s ) )->enqueue();
 list( $inline, $c ) = g2rd_ac_config();
-check( 'mode Google : pas d’URL Photon, langue non prise en charge par Photon = default', 'google' === $c['source'] && '' === $c['photonUrl'] && 'default' === $c['lang'] );
+check( 'mode Google : pas d’URL Photon, langue non prise en charge par Photon = default', 'google' === $c['source'] && '' === $c['photonUrl'] && '' === $c['suggestUrl'] && 'default' === $c['lang'] );
 list( $s ) = boot( array( 'provider' => Settings::PROVIDER_GOOGLE, 'browser_api_key' => '' ) );
 ( new LocationAutocomplete( $s ) )->enqueue();
 check( 'mode Google sans clé : rien en file', array() === G2RD_Test_State::$enqueued );
@@ -1201,14 +1248,15 @@ $address = $geo->geocode( 'Rouen, Seine-Maritime' );
 check( 'geocode() inchangé : adresse seule', is_array( $address ) && '1.0999' === $address['long'] && ! isset( $address['address'] ) );
 check( 'introuvable : null, mis en cache', null === $geo->geocode_detailed( 'Atlantide' ) && $geo->is_cached( 'Atlantide' ) );
 check( 'texte sans lieu (vague, vide) : rien à demander à Photon', $geo->is_cached( 'Télétravail' ) && $geo->is_cached( ' (75) ' ) );
-check( 'version du cache : 4', '4' === PhotonGeocoder::CACHE_VERSION );
+check( 'version du cache : 5', '5' === PhotonGeocoder::CACHE_VERSION );
 check( 'écriture non latine : rien à demander à Photon', $geo->is_cached( '東京' ) && 2 === count( $urls ) );
 G2RD_Test_State::$http_responder = function ( $method, $url ) use ( &$urls ) {
 	$urls[] = $url;
 	return array( 'response' => array( 'code' => 503 ), 'body' => '' );
 };
 $down = $geo->geocode_detailed( 'Caen' );
-check( 'panne de Photon : erreur non mise en cache, l’appel suivant interroge Photon', is_wp_error( $down ) && false === $geo->is_cached( 'Caen' ) && is_wp_error( $geo->geocode_detailed( 'Caen' ) ) && 4 === count( $urls ) );
+delete_transient( PhotonGeocoder::PHOTON_DOWN ); // second essai : Photon est retenté (puis Nominatim).
+check( 'panne de Photon : erreur non mise en cache, l’appel suivant interroge à nouveau', is_wp_error( $down ) && false === $geo->is_cached( 'Caen' ) && is_wp_error( $geo->geocode_detailed( 'Caen' ) ) && 6 === count( $urls ) );
 G2RD_Test_State::$transients[ array_keys( G2RD_Test_State::$transients )[0] ] = array( 'r' => array( 'foo' => 'bar' ) );
 check( 'entrée de cache mal formée (sans coordonnées) : ignorée', null === $geo->geocode_detailed( 'Rouen, Seine-Maritime' ) );
 G2RD_Test_State::$http_responder = null;

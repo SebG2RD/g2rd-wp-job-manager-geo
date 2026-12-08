@@ -22,6 +22,7 @@ class RestController {
 
 	const REST_NAMESPACE = 'g2rd-wpjm-geo/v1';
 	const ROUTE          = '/jobs';
+	const SUGGEST_ROUTE  = '/suggest';
 	const MAX_PER_PAGE   = 500;
 	const CACHE_TTL      = 900; // 15 min ; WPJM invalide en plus sa « version » à chaque modification d'offre.
 
@@ -60,6 +61,15 @@ class RestController {
 	}
 
 	/**
+	 * URL publique des suggestions de villes (autocomplétion mode libre).
+	 *
+	 * @return string
+	 */
+	public static function suggest_url() {
+		return rest_url( self::REST_NAMESPACE . self::SUGGEST_ROUTE );
+	}
+
+	/**
 	 * Déclare la route.
 	 *
 	 * @return void
@@ -92,6 +102,55 @@ class RestController {
 				),
 			)
 		);
+		register_rest_route(
+			self::REST_NAMESPACE,
+			self::SUGGEST_ROUTE,
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( $this, 'suggest' ),
+				'permission_callback' => array( $this, 'can_suggest' ),
+				'args'                => array(
+					'q' => array(
+						'type'              => 'string',
+						'required'          => true,
+						'sanitize_callback' => 'sanitize_text_field',
+						'validate_callback' => function ( $value ) {
+							$value = is_string( $value ) ? trim( $value ) : '';
+							return '' !== $value && strlen( $value ) <= PhotonGeocoder::MAX_LENGTH;
+						},
+					),
+				),
+			)
+		);
+	}
+
+	/**
+	 * Permission : autocomplétion libre activée (formulaire public ou admin).
+	 *
+	 * @return bool|\WP_Error
+	 */
+	public function can_suggest() {
+		if ( Settings::PROVIDER_OSM !== $this->settings->get_provider() || ! $this->settings->get( 'autocomplete_enabled' ) ) {
+			return new \WP_Error( 'g2rd_wpjm_geo_suggest_disabled', __( 'Les suggestions de lieux sont désactivées.', 'g2rd-wpjm-geo' ), array( 'status' => 404 ) );
+		}
+		return true;
+	}
+
+	/**
+	 * Suggestions de villes (Photon, ou Nominatim si Photon est en panne).
+	 *
+	 * @param \WP_REST_Request $request Requête.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public function suggest( $request ) {
+		$q        = trim( (string) $request->get_param( 'q' ) );
+		$geocoder = new PhotonGeocoder( $this->settings );
+		$features = $geocoder->suggest( $q );
+		if ( is_wp_error( $features ) ) {
+			$features->add_data( array( 'status' => 503 ) );
+			return $features;
+		}
+		return rest_ensure_response( array( 'features' => $features ) );
 	}
 
 	/**

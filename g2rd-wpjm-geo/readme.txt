@@ -3,7 +3,7 @@ Contributors: g2rd
 Requires at least: 6.4
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.4.0
+Stable tag: 1.4.1
 License: GPLv2 or later
 
 Complète WP Job Manager : autocomplétion mondiale des villes, carte des offres, candidatures Go Fetch Jobs.
@@ -97,6 +97,9 @@ WordPress interroge le dépôt GitHub deux fois par jour, avec un cache de 6 heu
 Le plugin est prévu pour un site seul : en multisite, la désinstallation ne nettoie que le site courant.
 
 == Changelog ==
+
+= 1.4.1 =
+* Recherche de villes : repli Nominatim si Photon est indisponible, suggestions via WordPress.
 
 = 1.4.0 =
 * Mode libre : un ou plusieurs départements par offre, comme les régions : proposés par l'autocomplétion (mention « Département »), reconnus dans le texte libre et les imports (« Calvados », « Seine et Marne », « Département du Nord »), dessinés en zone colorée sur la carte, avec une bulle « Calvados (tout le département) », la liste sous la carte et la colonne « Carte » de l'administration. Une région ou un département couverts par un lieu plus précis du même morceau sont retirés (« Calvados, Normandie », « Caen, Calvados »).

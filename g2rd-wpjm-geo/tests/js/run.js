@@ -526,7 +526,7 @@ const regionNoBox = { id: 15, title: 'Sans boite', permalink: 'https://x.test/jo
   await type(p, 'Lond');
   check('Photon injoignable : pas de liste, champ utilisable', p.panel.hidden && p.input.value === 'Lond');
   await type(p, 'Londr');
-  check('apres une panne : plus aucune requete', p.calls.length === 1);
+  check('apres une panne : nouvelle tentative a la frappe suivante', p.calls.length === 2);
 
   console.log('\nK. Champ Lieu a etiquettes (location-tags.js)');
   {
