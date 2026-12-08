@@ -39,12 +39,17 @@ class PhotonGeocoder {
 	const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
 
 	/**
+	 * Repli des suggestions : communes françaises de la Géoplateforme (IGN), service public qui
+	 * autorise l'autocomplétion (50 requêtes par seconde et par adresse IP), sans clé.
+	 */
+	const GEOPF_URL = 'https://data.geopf.fr/geocodage/search';
+
+	/**
 	 * Photon vient d'échouer : pendant PHOTON_DOWN_TTL, le géocodage passe par Nominatim et les suggestions
-	 * répondent tout de suite en erreur (évite 5 s d'attente à chaque saisie). Court, pour qu'un incident
-	 * passager ne coupe pas longtemps la recherche des villes pour tous les visiteurs.
+	 * par la Géoplateforme, sans attendre Photon (évite 5 s d'attente à chaque saisie).
 	 */
 	const PHOTON_DOWN     = 'g2rd_wpjm_geo_photon_skip';
-	const PHOTON_DOWN_TTL = 60;
+	const PHOTON_DOWN_TTL = 300;
 
 	/**
 	 * Valeurs osm_value proposées par l'autocomplétion.
@@ -267,6 +272,10 @@ class PhotonGeocoder {
 		// Photon seulement : la politique d'usage de Nominatim interdit l'autocomplétion. Trois fois plus de
 		// résultats demandés, pour qu'il reste $limit communes une fois les quartiers et les limites retirés.
 		$features = $this->lookup_features( $cleaned, $lang, true, 3 * $limit, self::TIMEOUT, false );
+		$fallback = is_wp_error( $features );
+		if ( $fallback ) {
+			$features = $this->request_geoplateforme( $cleaned, 3 * $limit );
+		}
 		if ( is_wp_error( $features ) ) {
 			return $features;
 		}
@@ -279,8 +288,93 @@ class PhotonGeocoder {
 			}
 		);
 		$features = array_slice( array_values( $features ), 0, $limit );
-		set_transient( $key, $features, $features ? self::CACHE_TTL : self::MISS_TTL );
+		// Repli (France seulement) gardé un jour : Photon, mondial, reprend la main à son retour.
+		set_transient( $key, $features, ( $features && ! $fallback ) ? self::CACHE_TTL : self::MISS_TTL );
 		return $features;
+	}
+
+	/**
+	 * Communes de la Géoplateforme, converties au format des entités Photon.
+	 *
+	 * @param string $query Texte nettoyé.
+	 * @param int    $limit Nombre max demandé.
+	 * @return array<int,mixed>|\WP_Error
+	 */
+	private function request_geoplateforme( $query, $limit ) {
+		$url      = self::GEOPF_URL . '?' . http_build_query(
+			array(
+				'q'            => $query,
+				'type'         => 'municipality',
+				'autocomplete' => 1,
+				'limit'        => (int) $limit,
+			),
+			'',
+			'&',
+			PHP_QUERY_RFC3986
+		);
+		$response = wp_safe_remote_get(
+			$url,
+			array(
+				'timeout'             => self::TIMEOUT,
+				'redirection'         => 2,
+				'sslverify'           => true,
+				'limit_response_size' => self::MAX_RESPONSE,
+				'headers'             => array( 'Accept' => 'application/json' ),
+				'user-agent'          => 'G2RD-WPJM-Geo/' . G2RD_WPJM_GEO_VERSION,
+			)
+		);
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( 200 !== $code ) {
+			/* translators: %d: HTTP status code. */
+			return new \WP_Error( 'g2rd_geopf_http', sprintf( __( 'La Géoplateforme est indisponible (HTTP %d).', 'g2rd-wpjm-geo' ), $code ) );
+		}
+		$data = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		if ( ! is_array( $data ) || ! isset( $data['features'] ) || ! is_array( $data['features'] ) ) {
+			return new \WP_Error( 'g2rd_geopf_invalid', __( 'La Géoplateforme a renvoyé une réponse illisible.', 'g2rd-wpjm-geo' ) );
+		}
+		return array_values( array_filter( array_map( array( __CLASS__, 'geoplateforme_to_feature' ), $data['features'] ) ) );
+	}
+
+	/**
+	 * Commune de la Géoplateforme (contexte « 27, Eure, Normandie ») au format d'une entité Photon, ou null.
+	 *
+	 * @param mixed $feature Entité GeoJSON de la Géoplateforme.
+	 * @return array<string,mixed>|null
+	 */
+	private static function geoplateforme_to_feature( $feature ) {
+		$coords = ( is_array( $feature ) && isset( $feature['geometry']['coordinates'] ) && is_array( $feature['geometry']['coordinates'] ) ) ? $feature['geometry']['coordinates'] : array();
+		$props  = ( is_array( $feature ) && isset( $feature['properties'] ) && is_array( $feature['properties'] ) ) ? $feature['properties'] : array();
+		$text   = function ( $key ) use ( $props ) {
+			return ( isset( $props[ $key ] ) && is_scalar( $props[ $key ] ) ) ? self::truncate( sanitize_text_field( (string) $props[ $key ] ) ) : '';
+		};
+		$name   = $text( 'name' );
+		// Paris, Lyon et Marseille : la ville est proposée, pas chacun de ses arrondissements.
+		if ( ! isset( $coords[0], $coords[1] ) || ! is_numeric( $coords[0] ) || ! is_numeric( $coords[1] ) || '' === $name || preg_match( '/\barrondissement\b/i', $name ) ) {
+			return null;
+		}
+		$context = array_map( 'trim', explode( ',', $text( 'context' ) ) );
+		$county  = isset( $context[1] ) ? $context[1] : '';
+		return array(
+			'type'       => 'Feature',
+			'geometry'   => array(
+				'type'        => 'Point',
+				'coordinates' => array( (float) $coords[0], (float) $coords[1] ),
+			),
+			'properties' => array(
+				'name'        => $name,
+				'city'        => $name,
+				'county'      => $county,
+				'state'       => isset( $context[2] ) ? $context[2] : $county,
+				'country'     => 'France',
+				'countrycode' => 'FR',
+				'postcode'    => $text( 'postcode' ),
+				'osm_key'     => 'place',
+				'osm_value'   => 'municipality',
+			),
+		);
 	}
 
 	/**

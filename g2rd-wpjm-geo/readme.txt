@@ -3,7 +3,7 @@ Contributors: g2rd
 Requires at least: 6.4
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.4.1
+Stable tag: 1.4.2
 License: GPLv2 or later
 
 Complète WP Job Manager : autocomplétion mondiale des villes, carte des offres, candidatures Go Fetch Jobs.
@@ -90,6 +90,9 @@ En mode libre, saisir chaque lieu dans le champ « Lieu » (étiquettes) ; sans 
 * Une commune dont le nom est celui d'une région (« Bretagne », dans l'Indre) saisie à la main, sans indice de département ni code postal, est lue comme la région. Choisie dans la liste, elle reçoit un indice quand Photon donne un code postal à 5 chiffres : le département pour une commune française (« Bretagne (36), Centre-Val de Loire, France »), le code postal complet pour la Corse ou hors de France. Sans code postal à 5 chiffres, elle ne reçoit aucun indice et est lue comme la région.
 * De même, un nom de département saisi seul désigne le département, même s'il est aussi celui d'une commune (« Vienne », « Mayenne ») ; choisie dans la liste, la commune reçoit son numéro (« Vienne (38) »). Suivi d'un autre lieu, le nom est d'abord cherché comme une commune : « Vienne, Isère » donne la ville de Vienne.
 
+= La recherche de villes ne propose rien =
+Le serveur doit pouvoir joindre photon.komoot.io ou, à défaut, data.geopf.fr (Géoplateforme de l'IGN, communes françaises) : la réponse de `/wp-json/g2rd-wpjm-geo/v1/suggest?q=Rouen` le montre. Après une mise à jour du plugin, recharger la page sans le cache du navigateur (Ctrl+Maj+R) et vider le cache des pages (WP Rocket) : certains serveurs gardent les scripts en cache pendant des années. Une erreur « AbortError » dans la console, à la ligne 366 de location-autocomplete.js, est le signe d'un ancien script (1.4.0).
+
 = Une mise à jour n'est pas proposée =
 WordPress interroge le dépôt GitHub deux fois par jour, avec un cache de 6 heures dans le plugin : une release peut mettre jusqu'à 18 heures à apparaître. Tableau de bord → Mises à jour → « Vérifier à nouveau » vide les deux caches. Le site doit pouvoir joindre api.github.com et github.com. Une version antérieure à la 1.4.0 ne sait pas se mettre à jour : installer la 1.4.0 une fois à la main.
 
@@ -97,6 +100,10 @@ WordPress interroge le dépôt GitHub deux fois par jour, avec un cache de 6 heu
 Le plugin est prévu pour un site seul : en multisite, la désinstallation ne nettoie que le site courant.
 
 == Changelog ==
+
+= 1.4.2 =
+* Recherche de villes : si Photon ne répond pas, les suggestions viennent de la Géoplateforme de l'IGN (communes françaises, service public qui autorise l'autocomplétion). Les villes restent proposées pendant les pannes de Photon, comme les régions et les départements. Photon, mondial, reprend la main dès son retour.
+* Texte suggéré pour la politique de confidentialité : Géoplateforme citée.
 
 = 1.4.1 =
 * Recherche de villes : les suggestions passent par le site (route `/wp-json/g2rd-wpjm-geo/v1/suggest`, 60 recherches par minute et par adresse IP), et le navigateur n'appelle plus Photon. Une panne de Photon ne coupe plus l'autocomplétion pour le reste de la page : les régions et départements restent proposés, et les villes reviennent dès que Photon répond.

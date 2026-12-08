@@ -994,7 +994,7 @@ echo PHP_EOL . '25. Texte de confidentialité' . PHP_EOL;
 list( $s ) = boot( array( 'provider' => 'osm', 'photon_url' => 'https://photon.mon-serveur.fr/api/' ) );
 $text = ( new PrivacyPolicy( $s ) )->text();
 check( 'mode libre : hôtes réellement configurés cités', false !== strpos( $text, 'tiles.openfreemap.org' ) && false !== strpos( $text, 'photon.mon-serveur.fr' ) && false === strpos( $text, 'Google' ) );
-check( 'mode libre : saisie relayée par le serveur (sans l’adresse IP du visiteur), repli Nominatim cité', false !== strpos( $text, 'transmises par notre serveur' ) && false === strpos( $text, 'les lettres tapées et votre adresse IP' ) && false !== strpos( $text, 'Nominatim' ) );
+check( 'mode libre : saisie relayée par le serveur (sans l’adresse IP du visiteur), repli Nominatim cité', false !== strpos( $text, 'transmises par notre serveur' ) && false === strpos( $text, 'les lettres tapées et votre adresse IP' ) && false !== strpos( $text, 'Nominatim' ) && false !== strpos( $text, 'Géoplateforme' ) );
 list( $s ) = boot();
 check( 'mode Google : Google cité', false !== strpos( ( new PrivacyPolicy( $s ) )->text(), 'Google' ) );
 
@@ -1977,7 +1977,7 @@ G2RD_Test_State::$http_calls = array();
 $sug = $geo->suggest( 'Rou' );
 check( 'suggestions : communes seulement (ni limite administrative ni quartier), comme l’autocomplétion de la 1.4.0', is_array( $sug ) && array( 'Rouen', 'Roumare' ) === array_map( function ( $f ) { return $f['properties']['name']; }, $sug ) );
 check( 'suggestions : Photon attendu autant que pour le géocodage (un délai court le déclarerait en panne à la moindre lenteur)', PhotonGeocoder::TIMEOUT === (int) G2RD_Test_State::$http_args['timeout'] );
-check( 'drapeau de panne : une minute (un incident passager ne coupe pas la recherche des villes plus longtemps)', 60 === PhotonGeocoder::PHOTON_DOWN_TTL );
+check( 'drapeau de panne : 5 minutes (les villes restent proposées par la Géoplateforme pendant ce temps)', 300 === PhotonGeocoder::PHOTON_DOWN_TTL );
 check( 'suggestions : 18 résultats demandés à Photon pour en garder 6 communes', 1 === count( G2RD_Test_State::$http_calls ) && false !== strpos( G2RD_Test_State::$http_calls[0], 'limit=18' ) );
 G2RD_Test_State::$http_calls      = array();
 G2RD_Test_State::$http_responder = function ( $method, $url ) {
@@ -1987,11 +1987,47 @@ G2RD_Test_State::$http_responder = function ( $method, $url ) {
 	return array( 'response' => array( 'code' => 503 ), 'body' => '' );
 };
 $sug = $geo->suggest( 'Caen' );
-check( 'Photon en panne : erreur, jamais Nominatim pour l’autocomplétion (interdit par sa politique d’usage)', is_wp_error( $sug ) && 0 === count( array_filter( G2RD_Test_State::$http_calls, function ( $c ) { return false !== strpos( $c, 'nominatim' ); } ) ) );
+check( 'Photon et Géoplateforme en panne : erreur, jamais Nominatim pour l’autocomplétion (interdit par sa politique d’usage)', is_wp_error( $sug ) && 0 === count( array_filter( G2RD_Test_State::$http_calls, function ( $c ) { return false !== strpos( $c, 'nominatim' ); } ) ) );
 check( 'Photon en panne : drapeau posé', false !== get_transient( PhotonGeocoder::PHOTON_DOWN ) );
 G2RD_Test_State::$http_calls = array();
 $sug = $geo->suggest( 'Lyon' );
-check( 'drapeau posé : erreur immédiate, aucune requête', is_wp_error( $sug ) && array() === G2RD_Test_State::$http_calls );
+check( 'drapeau posé : Photon n’est pas rappelé, seule la Géoplateforme est interrogée', is_wp_error( $sug ) && 1 === count( G2RD_Test_State::$http_calls ) && 0 === strpos( G2RD_Test_State::$http_calls[0], 'GET https://data.geopf.fr/geocodage/search?' ) );
+
+// Photon en panne : communes françaises de la Géoplateforme (IGN), service public qui autorise l'autocomplétion.
+G2RD_Test_State::$http_calls      = array();
+G2RD_Test_State::$http_responder = function ( $method, $url ) {
+	if ( false === strpos( $url, 'data.geopf.fr' ) ) {
+		return array( 'response' => array( 'code' => 503 ), 'body' => '' );
+	}
+	$town = function ( $name, $context, $postcode, $lng, $lat ) {
+		return array(
+			'type'       => 'Feature',
+			'geometry'   => array( 'type' => 'Point', 'coordinates' => array( $lng, $lat ) ),
+			'properties' => array( 'name' => $name, 'city' => $name, 'context' => $context, 'postcode' => $postcode, 'type' => 'municipality' ),
+		);
+	};
+	return array(
+		'response' => array( 'code' => 200 ),
+		'body'     => wp_json_encode(
+			array(
+				'type'     => 'FeatureCollection',
+				'features' => array(
+					$town( 'Gaillon', '27, Eure, Normandie', '27600', 1.34352, 49.158427 ),
+					$town( 'Lyon 3e Arrondissement', '69, Rhône, Auvergne-Rhône-Alpes', '69003', 4.85, 45.76 ),
+					$town( 'Saint-Denis', '974, La Réunion', '97400', 55.45, -20.88 ),
+					$town( '<b>Gaillard</b>', '74, Haute-Savoie, Auvergne-Rhône-Alpes', '74240', 6.2, 46.18 ),
+				),
+			)
+		),
+	);
+};
+$sug  = $geo->suggest( 'Gai' );
+$gail = is_array( $sug ) && isset( $sug[0] ) ? $sug[0]['properties'] : array();
+check( 'Photon en panne : communes de la Géoplateforme, au format des entités Photon', is_array( $sug ) && array( 'Gaillon', 'Saint-Denis', 'Gaillard' ) === array_map( function ( $f ) { return $f['properties']['name']; }, $sug ) );
+check( 'commune : département, région, pays, code postal et coordonnées', array( 'Eure', 'Normandie', 'France', 'FR', '27600', 'place', 'municipality' ) === array( $gail['county'], $gail['state'], $gail['country'], $gail['countrycode'], $gail['postcode'], $gail['osm_key'], $gail['osm_value'] ) && array( 1.34352, 49.158427 ) === $sug[0]['geometry']['coordinates'] );
+check( 'outre-mer (deux parties dans le contexte) : la région est le département', 'La Réunion' === $sug[1]['properties']['state'] && 'La Réunion' === $sug[1]['properties']['county'] );
+check( 'arrondissements écartés, balises retirées', false === strpos( wp_json_encode( $sug ), 'Arrondissement' ) && false === strpos( wp_json_encode( $sug ), '<b>' ) );
+check( 'Géoplateforme : communes en autocomplétion, sans Photon (drapeau posé) ni Nominatim', 1 === count( G2RD_Test_State::$http_calls ) && false !== strpos( G2RD_Test_State::$http_calls[0], 'type=municipality' ) && false !== strpos( G2RD_Test_State::$http_calls[0], 'autocomplete=1' ) );
 
 // Nominatim, repli du géocodage : une requête par seconde au plus (politique d'usage d'OpenStreetMap).
 G2RD_Test_State::$http_responder = function ( $method, $url ) {
