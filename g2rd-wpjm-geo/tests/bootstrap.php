@@ -33,6 +33,7 @@ namespace {
 		public static $errors     = array();
 		public static $http       = array(); // url => array( 'HEAD' => response, 'GET' => response ).
 		public static $http_calls = array();
+		public static $http_args  = array(); // Arguments du dernier wp_safe_remote_get().
 		public static $dns        = array(); // host => ip|false.
 		public static $dns6       = array(); // host => bool (AAAA).
 		public static $scheduled  = array();
@@ -521,6 +522,7 @@ namespace {
 		return g2rd_test_http( 'HEAD', $url );
 	}
 	function wp_safe_remote_get( $url, $args = array() ) {
+		G2RD_Test_State::$http_args = $args;
 		return g2rd_test_http( 'GET', $url );
 	}
 	function wp_remote_retrieve_response_code( $response ) {

@@ -28,7 +28,6 @@ class PhotonGeocoder {
 	const CACHE_TTL    = 2592000; // 30 jours.
 	const MISS_TTL     = 86400;   // 1 jour.
 	const TIMEOUT      = 5;
-	const TIMEOUT_FAST = 2; // Sondage Photon quand Nominatim peut prendre le relais (autocomplétion).
 	const MAX_LENGTH   = 200;
 	const MAX_RESPONSE = 262144;  // 256 Kio.
 
@@ -40,10 +39,12 @@ class PhotonGeocoder {
 	const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
 
 	/**
-	 * Photon vient d'échouer : on passe par Nominatim pendant PHOTON_DOWN_TTL (évite 5 s d'attente à chaque saisie).
+	 * Photon vient d'échouer : pendant PHOTON_DOWN_TTL, le géocodage passe par Nominatim et les suggestions
+	 * répondent tout de suite en erreur (évite 5 s d'attente à chaque saisie). Court, pour qu'un incident
+	 * passager ne coupe pas longtemps la recherche des villes pour tous les visiteurs.
 	 */
 	const PHOTON_DOWN     = 'g2rd_wpjm_geo_photon_skip';
-	const PHOTON_DOWN_TTL = 300;
+	const PHOTON_DOWN_TTL = 60;
 
 	/**
 	 * Valeurs osm_value proposées par l'autocomplétion.
@@ -265,7 +266,7 @@ class PhotonGeocoder {
 		$lang = self::language( get_locale() );
 		// Photon seulement : la politique d'usage de Nominatim interdit l'autocomplétion. Trois fois plus de
 		// résultats demandés, pour qu'il reste $limit communes une fois les quartiers et les limites retirés.
-		$features = $this->lookup_features( $cleaned, $lang, true, 3 * $limit, self::TIMEOUT_FAST, false );
+		$features = $this->lookup_features( $cleaned, $lang, true, 3 * $limit, self::TIMEOUT, false );
 		if ( is_wp_error( $features ) ) {
 			return $features;
 		}

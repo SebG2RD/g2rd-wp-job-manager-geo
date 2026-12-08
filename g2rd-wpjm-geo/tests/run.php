@@ -1976,6 +1976,8 @@ G2RD_Test_State::$http_responder = function ( $method, $url ) {
 G2RD_Test_State::$http_calls = array();
 $sug = $geo->suggest( 'Rou' );
 check( 'suggestions : communes seulement (ni limite administrative ni quartier), comme l’autocomplétion de la 1.4.0', is_array( $sug ) && array( 'Rouen', 'Roumare' ) === array_map( function ( $f ) { return $f['properties']['name']; }, $sug ) );
+check( 'suggestions : Photon attendu autant que pour le géocodage (un délai court le déclarerait en panne à la moindre lenteur)', PhotonGeocoder::TIMEOUT === (int) G2RD_Test_State::$http_args['timeout'] );
+check( 'drapeau de panne : une minute (un incident passager ne coupe pas la recherche des villes plus longtemps)', 60 === PhotonGeocoder::PHOTON_DOWN_TTL );
 check( 'suggestions : 18 résultats demandés à Photon pour en garder 6 communes', 1 === count( G2RD_Test_State::$http_calls ) && false !== strpos( G2RD_Test_State::$http_calls[0], 'limit=18' ) );
 G2RD_Test_State::$http_calls      = array();
 G2RD_Test_State::$http_responder = function ( $method, $url ) {
