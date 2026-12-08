@@ -105,12 +105,14 @@ class LocationAutocomplete {
 		// Langue du site, comme le géocodage serveur : un libellé choisi ici doit être retrouvé par PhotonGeocoder.
 		$locale = get_locale();
 		$config = array(
-			'source'    => $is_osm ? 'photon' : 'google',
-			'photonUrl' => $is_osm ? esc_url_raw( (string) $this->settings->get( 'photon_url' ), array( 'https' ) ) : '',
-			'lang'      => PhotonGeocoder::language( $locale ),
-			'selectors' => array_values( array_filter( array_map( 'strval', (array) $selectors ) ) ),
-			'minLength' => 2,
-			'i18n'      => array(
+			'source'     => $is_osm ? 'photon' : 'google',
+			'photonUrl'  => $is_osm ? esc_url_raw( (string) $this->settings->get( 'photon_url' ), array( 'https' ) ) : '',
+			// Proxy WordPress : Photon côté serveur, avec repli Nominatim si Photon ne répond pas.
+			'suggestUrl' => $is_osm ? esc_url_raw( RestController::suggest_url(), array( 'https', 'http' ) ) : '',
+			'lang'       => PhotonGeocoder::language( $locale ),
+			'selectors'  => array_values( array_filter( array_map( 'strval', (array) $selectors ) ) ),
+			'minLength'  => 2,
+			'i18n'       => array(
 				'poweredBy' => $is_osm ? __( 'Recherche © OpenStreetMap contributors', 'g2rd-wpjm-geo' ) : __( 'Propulsé par Google', 'g2rd-wpjm-geo' ),
 				'results'   => __( 'Suggestions de villes', 'g2rd-wpjm-geo' ),
 			),

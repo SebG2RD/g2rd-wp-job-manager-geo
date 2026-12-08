@@ -163,10 +163,10 @@ async function osmMap({ data, clustering = true, noWebgl = false, styleFail = fa
   return { w, st, el: w.document.querySelector('.g2rd-wpjm-geo-map'), status: w.document.querySelector('.g2rd-wpjm-geo-map__status') };
 }
 
-async function photonAc({ status400 = false, fail = false, slowFirst = false, realAbort = false, features: custom = null } = {}) {
+async function photonAc({ status400 = false, fail = false, slowFirst = false, realAbort = false, features: custom = null, suggestUrl = '' } = {}) {
   const dom = new JSDOM('<form><input type="text" id="job_location" name="job_location"><input id="other"></form>', { runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window, calls = [];
-  w.g2rdWpjmGeoAutocomplete = { source: 'photon', photonUrl: 'https://photon.test/api/', lang: 'fr', selectors: ['#job_location'], minLength: 2, i18n: { poweredBy: 'Recherche (c) OpenStreetMap contributors', results: 'Suggestions' } };
+  w.g2rdWpjmGeoAutocomplete = { source: 'photon', photonUrl: 'https://photon.test/api/', suggestUrl, lang: 'fr', selectors: ['#job_location'], minLength: 2, i18n: { poweredBy: 'Recherche (c) OpenStreetMap contributors', results: 'Suggestions' } };
   if (!realAbort) w.AbortController = class { constructor() { this.signal = { aborted: false }; } abort() { this.signal.aborted = true; } };
   const feature = (name, state, country, key) => ({ properties: { name, state, country, osm_key: key || 'place' } });
   w.fetch = (url, opt) => {
@@ -526,7 +526,10 @@ const regionNoBox = { id: 15, title: 'Sans boite', permalink: 'https://x.test/jo
   await type(p, 'Lond');
   check('Photon injoignable : pas de liste, champ utilisable', p.panel.hidden && p.input.value === 'Lond');
   await type(p, 'Londr');
-  check('apres une panne : plus aucune requete', p.calls.length === 1);
+  check('apres une panne : nouvelle tentative a la frappe suivante', p.calls.length === 2);
+  p = await photonAc({ suggestUrl: 'https://site.test/wp-json/g2rd-wpjm-geo/v1/suggest', features: [{ properties: { name: 'Londres', state: 'Angleterre', country: 'Royaume-Uni', osm_key: 'place' } }] });
+  await type(p, 'Lond');
+  check('proxy WordPress (configuration du plugin) : seule la saisie part, vers le site, jamais vers Photon', 1 === p.calls.length && 'https://site.test/wp-json/g2rd-wpjm-geo/v1/suggest?q=Lond' === p.calls[0].url && 1 === p.panel.querySelectorAll('[role=option]').length && /Londres/.test(p.panel.textContent));
 
   console.log('\nK. Champ Lieu a etiquettes (location-tags.js)');
   {

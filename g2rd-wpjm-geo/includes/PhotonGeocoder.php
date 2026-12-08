@@ -34,6 +34,31 @@ class PhotonGeocoder {
 	const CACHE_VERSION = '4'; // À incrémenter quand le choix du lieu, la clé ou le contenu du cache change (résultats gardés 30 jours).
 
 	/**
+	 * Repli mondial quand l'instance Photon configurée ne répond pas.
+	 */
+	const NOMINATIM_URL = 'https://nominatim.openstreetmap.org/search';
+
+	/**
+	 * Photon vient d'échouer : pendant PHOTON_DOWN_TTL, le géocodage passe par Nominatim et les suggestions
+	 * répondent tout de suite en erreur (évite 5 s d'attente à chaque saisie). Court, pour qu'un incident
+	 * passager ne coupe pas longtemps la recherche des villes pour tous les visiteurs.
+	 */
+	const PHOTON_DOWN     = 'g2rd_wpjm_geo_photon_skip';
+	const PHOTON_DOWN_TTL = 60;
+
+	/**
+	 * Valeurs osm_value proposées par l'autocomplétion.
+	 */
+	const SUGGEST_VALUES = array( 'city', 'town', 'village', 'municipality' );
+
+	/**
+	 * Instant du dernier appel à Nominatim dans cette requête PHP (politique d'usage : une requête par seconde au plus).
+	 *
+	 * @var float
+	 */
+	private static $nominatim_at = 0.0;
+
+	/**
 	 * Valeurs osm_value d'un lieu dont le nom est celui de la ville.
 	 */
 	const CITY_VALUES = array( 'city', 'town', 'village', 'hamlet', 'municipality', 'suburb', 'locality' );
@@ -201,12 +226,9 @@ class PhotonGeocoder {
 		}
 
 		$this->last_was_cached = false;
-		$base                  = $this->base_url();
 		$lang                  = self::language( get_locale() );
-		$features              = $this->request( $base, $cleaned, $lang, true );
-		if ( is_wp_error( $features ) && 'g2rd_photon_bad_request' === $features->get_error_code() ) {
-			$features = $this->request( $base, $cleaned, $lang, false );
-		}
+		// Photon d'abord ; si l'instance est en panne, Nominatim (même format d'entités pour pick()).
+		$features = $this->lookup_features( $cleaned, $lang, true, 5, self::TIMEOUT );
 		if ( is_wp_error( $features ) ) {
 			return $features;
 		}
@@ -220,6 +242,45 @@ class PhotonGeocoder {
 		);
 		set_transient( $key, $entry, $address ? self::CACHE_TTL : self::MISS_TTL );
 		return self::detailed( $entry );
+	}
+
+	/**
+	 * Suggestions de villes pour l'autocomplétion (format GeoJSON Photon).
+	 *
+	 * @param string $text  Saisie.
+	 * @param int    $limit Nombre max de propositions.
+	 * @return array<int,array<string,mixed>>|\WP_Error
+	 */
+	public function suggest( $text, $limit = 6 ) {
+		$cleaned = self::clean( $text );
+		$limit   = max( 1, min( 10, (int) $limit ) );
+		$key     = $this->suggest_cache_key( $cleaned, $limit );
+		if ( null === $key ) {
+			return array();
+		}
+		$cached = get_transient( $key );
+		if ( is_array( $cached ) ) {
+			return $cached;
+		}
+
+		$lang = self::language( get_locale() );
+		// Photon seulement : la politique d'usage de Nominatim interdit l'autocomplétion. Trois fois plus de
+		// résultats demandés, pour qu'il reste $limit communes une fois les quartiers et les limites retirés.
+		$features = $this->lookup_features( $cleaned, $lang, true, 3 * $limit, self::TIMEOUT, false );
+		if ( is_wp_error( $features ) ) {
+			return $features;
+		}
+		// Communes seulement, comme les filtres osm_tag de l'autocomplétion avant la 1.4.1.
+		$features = array_filter(
+			$features,
+			function ( $feature ) {
+				$props = ( is_array( $feature ) && isset( $feature['properties'] ) && is_array( $feature['properties'] ) ) ? $feature['properties'] : array();
+				return isset( $props['osm_key'], $props['osm_value'] ) && 'place' === $props['osm_key'] && in_array( $props['osm_value'], self::SUGGEST_VALUES, true );
+			}
+		);
+		$features = array_slice( array_values( $features ), 0, $limit );
+		set_transient( $key, $features, $features ? self::CACHE_TTL : self::MISS_TTL );
+		return $features;
 	}
 
 	/**
@@ -441,19 +502,201 @@ class PhotonGeocoder {
 	}
 
 	/**
+	 * Clé de cache des suggestions, ou null si la saisie ne désigne aucun lieu.
+	 *
+	 * @param string $cleaned Texte nettoyé.
+	 * @param int    $limit   Nombre max.
+	 * @return string|null
+	 */
+	private function suggest_cache_key( $cleaned, $limit ) {
+		$segments = array_map( array( __CLASS__, 'normalize' ), explode( ',', $cleaned ) );
+		if ( '' === $segments[0] || in_array( $segments[0], self::VAGUE, true ) ) {
+			return null;
+		}
+		$query = function_exists( 'mb_strtolower' ) ? mb_strtolower( $cleaned, 'UTF-8' ) : strtolower( $cleaned );
+		return 'g2rd_geo_sug_' . md5( self::CACHE_VERSION . '|' . $this->base_url() . '|' . self::language( get_locale() ) . '|' . self::preferred_country() . '|' . $query . '|' . (int) $limit );
+	}
+
+	/**
+	 * Entités Photon, ou Nominatim si Photon est indisponible.
+	 *
+	 * @param string $cleaned  Texte nettoyé.
+	 * @param string $lang     Langue.
+	 * @param bool   $filtered Filtre lieux / limites (Photon).
+	 * @param int    $limit    Nombre de résultats demandés.
+	 * @param float  $timeout  Délai Photon (Nominatim garde TIMEOUT).
+	 * @param bool   $fallback Repli Nominatim (géocodage seulement).
+	 * @return array<int,mixed>|\WP_Error
+	 */
+	private function lookup_features( $cleaned, $lang, $filtered, $limit, $timeout, $fallback = true ) {
+		$error = new \WP_Error( 'g2rd_photon_down', __( 'Photon ne répond pas pour le moment.', 'g2rd-wpjm-geo' ) );
+		if ( ! get_transient( self::PHOTON_DOWN ) ) {
+			$features = $this->request( $this->base_url(), $cleaned, $lang, $filtered, $limit, $timeout );
+			if ( is_wp_error( $features ) && 'g2rd_photon_bad_request' === $features->get_error_code() ) {
+				$features = $this->request( $this->base_url(), $cleaned, $lang, false, $limit, $timeout );
+			}
+			if ( ! is_wp_error( $features ) ) {
+				return $features;
+			}
+			// Timeout, HTTP, JSON ou config : on évite de retaper à la porte de Photon à chaque frappe.
+			set_transient( self::PHOTON_DOWN, 1, self::PHOTON_DOWN_TTL );
+			$error = $features;
+		}
+		return $fallback ? $this->request_nominatim( $cleaned, $lang, $limit ) : $error;
+	}
+
+	/**
+	 * Appelle Nominatim et convertit les lignes au format d'entité Photon.
+	 *
+	 * @param string $query Texte nettoyé.
+	 * @param string $lang  Langue (fr, en, de ou default).
+	 * @param int    $limit Nombre max.
+	 * @return array<int,mixed>|\WP_Error
+	 */
+	private function request_nominatim( $query, $lang, $limit ) {
+		$url = self::NOMINATIM_URL . '?' . http_build_query(
+			array(
+				'q'               => $query,
+				'format'          => 'json',
+				'addressdetails'  => 1,
+				'limit'           => (int) $limit,
+				'accept-language' => 'default' === $lang ? 'en' : $lang,
+			),
+			'',
+			'&',
+			PHP_QUERY_RFC3986
+		);
+
+		// shortcut: espacement tenu dans cette requête PHP seulement ; deux enregistrements simultanés peuvent se chevaucher. Suffisant pour un repli rare, à revoir avec un verrou si l'usage grandit.
+		$wait = self::$nominatim_at + 1.0 - microtime( true );
+		if ( $wait > 0 ) {
+			usleep( (int) ( $wait * 1000000 ) );
+		}
+		self::$nominatim_at = microtime( true );
+
+		$response = wp_safe_remote_get(
+			$url,
+			array(
+				'timeout'             => self::TIMEOUT,
+				'redirection'         => 2,
+				'sslverify'           => true,
+				'limit_response_size' => self::MAX_RESPONSE,
+				'headers'             => array( 'Accept' => 'application/json' ),
+				'user-agent'          => 'G2RD-WPJM-Geo/' . G2RD_WPJM_GEO_VERSION . ' (+' . home_url( '/' ) . ')',
+			)
+		);
+		if ( is_wp_error( $response ) ) {
+			return $response;
+		}
+		$code = (int) wp_remote_retrieve_response_code( $response );
+		if ( 200 !== $code ) {
+			/* translators: %d: HTTP status code. */
+			return new \WP_Error( 'g2rd_nominatim_http', sprintf( __( 'Nominatim est indisponible (HTTP %d).', 'g2rd-wpjm-geo' ), $code ) );
+		}
+		$data = json_decode( (string) wp_remote_retrieve_body( $response ), true );
+		if ( ! is_array( $data ) ) {
+			return new \WP_Error( 'g2rd_nominatim_invalid', __( 'Nominatim a renvoyé une réponse illisible.', 'g2rd-wpjm-geo' ) );
+		}
+		$features = array();
+		foreach ( $data as $row ) {
+			$feature = self::nominatim_to_feature( $row );
+			if ( $feature ) {
+				$features[] = $feature;
+			}
+		}
+		return $features;
+	}
+
+	/**
+	 * Convertit une ligne Nominatim en entité GeoJSON compatible Photon / to_address() / pick().
+	 *
+	 * @param mixed $row Ligne Nominatim.
+	 * @return array<string,mixed>|null
+	 */
+	private static function nominatim_to_feature( $row ) {
+		if ( ! is_array( $row ) || ! isset( $row['lat'], $row['lon'] ) || ! is_numeric( $row['lat'] ) || ! is_numeric( $row['lon'] ) ) {
+			return null;
+		}
+		$address     = ( isset( $row['address'] ) && is_array( $row['address'] ) ) ? $row['address'] : array();
+		$class       = isset( $row['class'] ) ? (string) $row['class'] : '';
+		$type        = isset( $row['type'] ) ? (string) $row['type'] : '';
+		$addresstype = isset( $row['addresstype'] ) ? (string) $row['addresstype'] : '';
+		$name        = ( isset( $row['name'] ) && is_string( $row['name'] ) && '' !== $row['name'] ) ? $row['name'] : '';
+		if ( '' === $name ) {
+			foreach ( array( 'city', 'town', 'village', 'municipality', 'hamlet' ) as $field ) {
+				if ( ! empty( $address[ $field ] ) && is_scalar( $address[ $field ] ) ) {
+					$name = (string) $address[ $field ];
+					break;
+				}
+			}
+		}
+		if ( '' === $name ) {
+			return null;
+		}
+
+		// Régions et départements sont déjà résolus sans réseau ; ici on ne garde que des communes.
+		if ( 'place' === $class && in_array( $type, self::CITY_VALUES, true ) ) {
+			$osm_value = $type;
+		} elseif ( 'boundary' === $class && 'administrative' === $type && ( in_array( $addresstype, self::CITY_VALUES, true ) || ! empty( $address['city'] ) || ! empty( $address['town'] ) ) ) {
+			$osm_value = in_array( $addresstype, self::CITY_VALUES, true ) ? $addresstype : 'city';
+		} else {
+			return null;
+		}
+
+		$city = '';
+		foreach ( array( 'city', 'town', 'village', 'municipality' ) as $field ) {
+			if ( ! empty( $address[ $field ] ) && is_scalar( $address[ $field ] ) ) {
+				$city = (string) $address[ $field ];
+				break;
+			}
+		}
+		if ( '' === $city ) {
+			$city = $name;
+		}
+		$county = '';
+		foreach ( array( 'county', 'state_district', 'municipality' ) as $field ) {
+			if ( ! empty( $address[ $field ] ) && is_scalar( $address[ $field ] ) ) {
+				$county = (string) $address[ $field ];
+				break;
+			}
+		}
+
+		return array(
+			'type'       => 'Feature',
+			'geometry'   => array(
+				'type'        => 'Point',
+				'coordinates' => array( (float) $row['lon'], (float) $row['lat'] ),
+			),
+			'properties' => array(
+				'name'        => self::truncate( sanitize_text_field( $name ) ),
+				'city'        => self::truncate( sanitize_text_field( $city ) ),
+				'state'       => self::truncate( sanitize_text_field( isset( $address['state'] ) && is_scalar( $address['state'] ) ? (string) $address['state'] : '' ) ),
+				'country'     => self::truncate( sanitize_text_field( isset( $address['country'] ) && is_scalar( $address['country'] ) ? (string) $address['country'] : '' ) ),
+				'countrycode' => strtoupper( substr( (string) preg_replace( '/[^A-Za-z]/', '', isset( $address['country_code'] ) && is_scalar( $address['country_code'] ) ? (string) $address['country_code'] : '' ), 0, 2 ) ),
+				'postcode'    => self::truncate( sanitize_text_field( isset( $address['postcode'] ) && is_scalar( $address['postcode'] ) ? (string) $address['postcode'] : '' ) ),
+				'county'      => self::truncate( sanitize_text_field( $county ) ),
+				'osm_key'     => 'place',
+				'osm_value'   => $osm_value,
+			),
+		);
+	}
+
+	/**
 	 * Appelle Photon.
 	 *
 	 * @param string $base     URL Photon.
 	 * @param string $query    Texte nettoyé.
 	 * @param string $lang     Langue Photon.
 	 * @param bool   $filtered Restreindre aux lieux et limites administratives.
+	 * @param int    $limit    Nombre de résultats.
+	 * @param float  $timeout  Délai HTTP.
 	 * @return array<int,mixed>|\WP_Error Entités, ou erreur (code g2rd_photon_bad_request pour un HTTP 400 avec filtre).
 	 */
-	private function request( $base, $query, $lang, $filtered ) {
+	private function request( $base, $query, $lang, $filtered, $limit = 5, $timeout = null ) {
 		$url = $base . ( false === strpos( $base, '?' ) ? '?' : '&' ) . http_build_query(
 			array(
 				'q'     => $query,
-				'limit' => 5,
+				'limit' => (int) $limit,
 				'lang'  => $lang,
 			),
 			'',
@@ -469,7 +712,7 @@ class PhotonGeocoder {
 			$response = wp_safe_remote_get(
 				$url,
 				array(
-					'timeout'             => self::TIMEOUT,
+					'timeout'             => null !== $timeout ? (float) $timeout : self::TIMEOUT,
 					'redirection'         => 2,
 					'sslverify'           => true,
 					'limit_response_size' => self::MAX_RESPONSE,

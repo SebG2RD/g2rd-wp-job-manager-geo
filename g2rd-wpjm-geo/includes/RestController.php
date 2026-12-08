@@ -22,6 +22,8 @@ class RestController {
 
 	const REST_NAMESPACE = 'g2rd-wpjm-geo/v1';
 	const ROUTE          = '/jobs';
+	const SUGGEST_ROUTE  = '/suggest';
+	const SUGGEST_LIMIT  = 60; // Recherches par minute et par adresse IP : une saisie en demande une dizaine.
 	const MAX_PER_PAGE   = 500;
 	const CACHE_TTL      = 900; // 15 min ; WPJM invalide en plus sa « version » à chaque modification d'offre.
 
@@ -60,6 +62,15 @@ class RestController {
 	}
 
 	/**
+	 * URL publique des suggestions de villes (autocomplétion mode libre).
+	 *
+	 * @return string
+	 */
+	public static function suggest_url() {
+		return rest_url( self::REST_NAMESPACE . self::SUGGEST_ROUTE );
+	}
+
+	/**
 	 * Déclare la route.
 	 *
 	 * @return void
@@ -92,6 +103,73 @@ class RestController {
 				),
 			)
 		);
+		register_rest_route(
+			self::REST_NAMESPACE,
+			self::SUGGEST_ROUTE,
+			array(
+				'methods'             => \WP_REST_Server::READABLE,
+				'callback'            => array( $this, 'suggest' ),
+				'permission_callback' => array( $this, 'can_suggest' ),
+				'args'                => array(
+					'q' => array(
+						'type'              => 'string',
+						'required'          => true,
+						'sanitize_callback' => 'sanitize_text_field',
+						'validate_callback' => function ( $value ) {
+							$value = is_string( $value ) ? trim( $value ) : '';
+							return '' !== $value && strlen( $value ) <= PhotonGeocoder::MAX_LENGTH;
+						},
+					),
+				),
+			)
+		);
+	}
+
+	/**
+	 * Permission : autocomplétion libre activée (formulaire public ou admin).
+	 *
+	 * @return bool|\WP_Error
+	 */
+	public function can_suggest() {
+		if ( Settings::PROVIDER_OSM !== $this->settings->get_provider() || ! $this->settings->get( 'autocomplete_enabled' ) ) {
+			return new \WP_Error( 'g2rd_wpjm_geo_suggest_disabled', __( 'Les suggestions de lieux sont désactivées.', 'g2rd-wpjm-geo' ), array( 'status' => 404 ) );
+		}
+		return true;
+	}
+
+	/**
+	 * Suggestions de villes (Photon, ou Nominatim si Photon est en panne).
+	 *
+	 * @param \WP_REST_Request $request Requête.
+	 * @return \WP_REST_Response|\WP_Error
+	 */
+	public function suggest( $request ) {
+		// Route publique : sans limite, elle servirait de relais gratuit vers Photon depuis l'adresse du serveur.
+		if ( ! self::within_suggest_limit() ) {
+			return new \WP_Error( 'g2rd_wpjm_geo_suggest_rate', __( 'Trop de recherches : réessayez dans une minute.', 'g2rd-wpjm-geo' ), array( 'status' => 429 ) );
+		}
+		$q        = trim( (string) $request->get_param( 'q' ) );
+		$geocoder = new PhotonGeocoder( $this->settings );
+		$features = $geocoder->suggest( $q );
+		if ( is_wp_error( $features ) ) {
+			$features->add_data( array( 'status' => 503 ) );
+			return $features;
+		}
+		return rest_ensure_response( array( 'features' => $features ) );
+	}
+
+	/**
+	 * Compte la recherche dans la minute en cours pour l'adresse du visiteur.
+	 *
+	 * @return bool Faux au-delà de SUGGEST_LIMIT.
+	 */
+	private static function within_suggest_limit() {
+		// shortcut: adresse vue par PHP (REMOTE_ADDR) ; derrière un proxy inverse ou un CDN, les visiteurs partagent la limite. Lire l'en-tête du proxy si cela gêne.
+		$ip    = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
+		$key   = 'g2rd_wpjm_geo_sug_rate_' . md5( $ip . '|' . gmdate( 'YmdHi' ) );
+		$count = (int) get_transient( $key ) + 1;
+		set_transient( $key, $count, 2 * MINUTE_IN_SECONDS );
+		return $count <= self::SUGGEST_LIMIT;
 	}
 
 	/**

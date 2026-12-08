@@ -56,9 +56,9 @@ table propres au plugin.
 | `LocationAutocomplete`, `AdminLocation` | Autocomplétion sur le formulaire public et dans wp-admin |
 | `LocationHelp` | Aide « ; » sous le champ « Lieu » (mode libre) |
 | `JobsMap` | Shortcode `[wpjm_jobs_map]` et bloc `blocks/jobs-map` |
-| `RestController` | Route `g2rd-wpjm-geo/v1/jobs` |
+| `RestController` | Routes `g2rd-wpjm-geo/v1/jobs` (carte) et `g2rd-wpjm-geo/v1/suggest` (suggestions de villes, publique, 60 recherches par minute et par adresse IP) |
 | `GeocodingIntegration` | Géocodage des offres en mode libre, affichage des lieux multiples |
-| `PhotonGeocoder` | Appels à Photon côté serveur, choix entre homonymes, cache |
+| `PhotonGeocoder` | Appels à Photon côté serveur, choix entre homonymes, cache ; repli Nominatim pour le géocodage seulement (une requête par seconde au plus ; jamais pour les suggestions, interdites par sa politique d'usage) |
 | `PlaceParser`, `PlaceLocator`, `Regions`, `Departments` | Découpe du champ « Lieu », règle de la virgule, régions et départements français |
 | `JobQueue`, `GeocodeQueue`, `UrlCheckQueue` | Files d'attente WP-Cron |
 | `GoFetchIntegration`, `ApplicationNormalizer`, `UrlChecker` | Remplacement des candidatures Go Fetch Jobs |

@@ -27,7 +27,7 @@ OLD=$(wp post list --post_type=job_listing --post_status=publish,draft,pending,p
 ' ' ')
 [ -n "${OLD// /}" ] && wp post delete $OLD --force >/dev/null
 for k in g2rd_wpjm_geo_geocode_queue g2rd_wpjm_geo_url_queue; do wp option delete "$k" >/dev/null 2>&1; done
-for k in g2rd_wpjm_geo_geocode_lock g2rd_wpjm_geo_url_queue_lock g2rd_wpjm_geo_photon_down; do wp transient delete "$k" >/dev/null 2>&1; done
+for k in g2rd_wpjm_geo_geocode_lock g2rd_wpjm_geo_url_queue_lock g2rd_wpjm_geo_photon_down g2rd_wpjm_geo_photon_skip; do wp transient delete "$k" >/dev/null 2>&1; done
 wp option update job_manager_user_requires_account 0 >/dev/null
 wp option update g2rd_wpjm_geo_settings '{"provider":"google"}' --format=json >/dev/null
 
@@ -111,6 +111,14 @@ F=$(curl -sL "$B/?page_id=$FORM")
 ok 'formulaire : autocomplétion Photon' "$(has "$F" 'location-autocomplete.js')$(has "$F" '"source":"photon"')"
 ok 'formulaire : aucun script Google' "$(hasnt "$F" 'google-loader.js')"
 ok 'formulaire : un seul champ de localisation' "$(is "$(echo "$F" | grep -o 'name="job_location"' | wc -l | tr -d ' ')" 1)"
+ok 'formulaire : suggestions demandées au site (proxy /suggest)' "$(has "$F" '"suggestUrl":"')$(has "$F" 'g2rd-wpjm-geo\/v1\/suggest')"
+SC=$(curl -s -o suggest.json -w '%{http_code}' "$B/wp-json/g2rd-wpjm-geo/v1/suggest?q=Rouen")
+SB=$(cat suggest.json 2>/dev/null); rm -f suggest.json
+# Photon peut être en panne : 200 avec des entités, ou 503.
+ok 'suggestions : 200 avec des entités, ou 503 si Photon ne répond pas' "$( [ "$SC" = 200 ] && has "$SB" '"features"' || is "$SC" 503 )"
+ok 'suggestions, Photon en panne : erreur sans aucun appel à Nominatim' "$(is "$(wp eval 'set_transient( G2RD\WPJMGeo\PhotonGeocoder::PHOTON_DOWN, 1, 60 ); $urls = array(); add_filter( "pre_http_request", function ( $pre, $args, $url ) use ( &$urls ) { $urls[] = $url; return $pre; }, 10, 3 ); $r = ( new G2RD\WPJMGeo\PhotonGeocoder( new G2RD\WPJMGeo\Settings() ) )->suggest( "Quimper" ); delete_transient( G2RD\WPJMGeo\PhotonGeocoder::PHOTON_DOWN ); echo ( is_wp_error( $r ) && ! $urls ) ? "ok" : "ko";')" ok)"
+for i in $(seq 1 130); do SC=$(curl -s -o /dev/null -w '%{http_code}' "$B/wp-json/g2rd-wpjm-geo/v1/suggest?q=Rouen"); [ "$SC" = 429 ] && break; done
+ok 'suggestions : limite de débit (429 au-delà de 60 par minute)' "$(is "$SC" 429)"
 
 echo "10. Plusieurs lieux et régions (mode libre)"
 JOBM=$(wp post create --post_type=job_listing --post_status=publish --post_title='Poste multi-lieux' --porcelain)

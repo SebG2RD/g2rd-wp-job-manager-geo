@@ -3,7 +3,7 @@ Contributors: g2rd
 Requires at least: 6.4
 Tested up to: 6.9
 Requires PHP: 7.4
-Stable tag: 1.4.0
+Stable tag: 1.4.1
 License: GPLv2 or later
 
 Complète WP Job Manager : autocomplétion mondiale des villes, carte des offres, candidatures Go Fetch Jobs.
@@ -40,7 +40,7 @@ Le plugin ne modifie ni WP Job Manager, ni Go Fetch Jobs, ni le thème. En mode 
 * `g2rd_wpjm_geo_db_version` : version du schéma du journal.
 * `g2rd_wpjm_geo_url_queue` : file des vérifications d'URL différées.
 * Transient `g2rd_wpjm_geo_github_release` : dernière release GitHub (6 heures ; 15 minutes après un échec).
-* Transients `g2rd_wpjm_geo_*_lock`, `g2rd_wpjm_geo_photon_down`, `g2rd_geo_ph_*`, `g2rd_geo_url_*`, `jm_g2rdgeo_*` : verrous et caches temporaires.
+* Transients `g2rd_wpjm_geo_*_lock`, `g2rd_wpjm_geo_photon_down`, `g2rd_wpjm_geo_photon_skip`, `g2rd_geo_ph_*`, `g2rd_geo_sug_*`, `g2rd_wpjm_geo_sug_rate_*`, `g2rd_geo_url_*`, `jm_g2rdgeo_*` : verrous et caches temporaires.
 
 == Hooks pour développeurs ==
 
@@ -64,7 +64,7 @@ Depuis la racine du dépôt (les tests ne sont pas livrés dans l'archive) : `co
 == Frequently Asked Questions ==
 
 = La carte libre reste vide ou affiche une erreur =
-MapLibre a besoin de WebGL (WebGL 2, ou WebGL 1 à défaut) et crée un worker à partir d'une URL blob: : si le site envoie une politique de sécurité du contenu (CSP), elle doit autoriser `worker-src blob:` et, dans `connect-src` et `img-src`, les hôtes du style (tiles.openfreemap.org par défaut) et de Photon (photon.komoot.io par défaut).
+MapLibre a besoin de WebGL (WebGL 2, ou WebGL 1 à défaut) et crée un worker à partir d'une URL blob: : si le site envoie une politique de sécurité du contenu (CSP), elle doit autoriser `worker-src blob:` et, dans `connect-src` et `img-src`, les hôtes du style (tiles.openfreemap.org par défaut). Depuis la 1.4.1, le navigateur n'appelle plus Photon : les suggestions de villes passent par le site (`/wp-json/g2rd-wpjm-geo/v1/suggest`).
 
 = Réglages conseillés pour WP Rocket =
 Le cache de pages est vidé automatiquement quand un réglage visible côté public change (fournisseur, style, serveur Photon, carte, autocomplétion). Avec « Retarder l'exécution du JavaScript », la carte ne démarre qu'à la première interaction : exclure `g2rd-wpjm-geo` si la carte est en haut de page. Avec « Supprimer le CSS inutilisé », ajouter `g2rd-wpjm-geo-` et `maplibregl-` à la liste des sélecteurs à conserver.
@@ -97,6 +97,12 @@ WordPress interroge le dépôt GitHub deux fois par jour, avec un cache de 6 heu
 Le plugin est prévu pour un site seul : en multisite, la désinstallation ne nettoie que le site courant.
 
 == Changelog ==
+
+= 1.4.1 =
+* Recherche de villes : les suggestions passent par le site (route `/wp-json/g2rd-wpjm-geo/v1/suggest`, 60 recherches par minute et par adresse IP), et le navigateur n'appelle plus Photon. Une panne de Photon ne coupe plus l'autocomplétion pour le reste de la page : les régions et départements restent proposés, et les villes reviennent dès que Photon répond.
+* Placement des offres : si Photon ne répond pas, le serveur se replie sur Nominatim (OpenStreetMap), à raison d'une requête par seconde au plus, comme l'exige sa politique d'usage. Les suggestions pendant la frappe n'utilisent jamais Nominatim : cette politique interdit l'autocomplétion.
+* Correctif : une requête annulée par une frappe plus rapide ne provoque plus d'erreur « AbortError » dans la console.
+* Texte suggéré pour la politique de confidentialité mis à jour (saisie relayée par le serveur, repli Nominatim).
 
 = 1.4.0 =
 * Mode libre : un ou plusieurs départements par offre, comme les régions : proposés par l'autocomplétion (mention « Département »), reconnus dans le texte libre et les imports (« Calvados », « Seine et Marne », « Département du Nord »), dessinés en zone colorée sur la carte, avec une bulle « Calvados (tout le département) », la liste sous la carte et la colonne « Carte » de l'administration. Une région ou un département couverts par un lieu plus précis du même morceau sont retirés (« Calvados, Normandie », « Caen, Calvados »).

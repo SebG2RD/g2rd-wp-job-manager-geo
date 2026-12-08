@@ -33,6 +33,7 @@ namespace {
 		public static $errors     = array();
 		public static $http       = array(); // url => array( 'HEAD' => response, 'GET' => response ).
 		public static $http_calls = array();
+		public static $http_args  = array(); // Arguments du dernier wp_safe_remote_get().
 		public static $dns        = array(); // host => ip|false.
 		public static $dns6       = array(); // host => bool (AAAA).
 		public static $scheduled  = array();
@@ -75,15 +76,25 @@ namespace {
 	class WP_Error {
 		private $code;
 		private $message;
-		public function __construct( $code = '', $message = '' ) {
+		private $data = array();
+		public function __construct( $code = '', $message = '', $data = '' ) {
 			$this->code    = $code;
 			$this->message = $message;
+			if ( '' !== $data ) {
+				$this->data = $data;
+			}
 		}
 		public function get_error_code() {
 			return $this->code;
 		}
 		public function get_error_message() {
 			return $this->message;
+		}
+		public function get_error_data() {
+			return $this->data;
+		}
+		public function add_data( $data ) {
+			$this->data = $data;
 		}
 	}
 
@@ -277,6 +288,12 @@ namespace {
 	function home_url( $path = '' ) {
 		return 'https://example.test' . $path;
 	}
+	function rest_url( $path = '', $scheme = 'rest' ) {
+		return 'https://example.test/wp-json/' . ltrim( (string) $path, '/' );
+	}
+	function rest_ensure_response( $data ) {
+		return $data;
+	}
 	function add_settings_error( $setting, $code, $message, $type = 'error' ) {
 		G2RD_Test_State::$errors[] = array( 'code' => $code, 'type' => $type, 'message' => $message );
 	}
@@ -293,6 +310,9 @@ namespace {
 	}
 	function wp_remote_retrieve_body( $response ) {
 		return isset( $response['body'] ) ? $response['body'] : '';
+	}
+	function wp_unslash( $value ) {
+		return $value;
 	}
 	function plugin_basename( $file ) {
 		return basename( dirname( $file ) ) . '/' . basename( $file );
@@ -502,6 +522,7 @@ namespace {
 		return g2rd_test_http( 'HEAD', $url );
 	}
 	function wp_safe_remote_get( $url, $args = array() ) {
+		G2RD_Test_State::$http_args = $args;
 		return g2rd_test_http( 'GET', $url );
 	}
 	function wp_remote_retrieve_response_code( $response ) {
