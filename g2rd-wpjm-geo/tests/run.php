@@ -994,6 +994,7 @@ echo PHP_EOL . '25. Texte de confidentialité' . PHP_EOL;
 list( $s ) = boot( array( 'provider' => 'osm', 'photon_url' => 'https://photon.mon-serveur.fr/api/' ) );
 $text = ( new PrivacyPolicy( $s ) )->text();
 check( 'mode libre : hôtes réellement configurés cités', false !== strpos( $text, 'tiles.openfreemap.org' ) && false !== strpos( $text, 'photon.mon-serveur.fr' ) && false === strpos( $text, 'Google' ) );
+check( 'mode libre : saisie relayée par le serveur (sans l’adresse IP du visiteur), repli Nominatim cité', false !== strpos( $text, 'transmises par notre serveur' ) && false === strpos( $text, 'les lettres tapées et votre adresse IP' ) && false !== strpos( $text, 'Nominatim' ) );
 list( $s ) = boot();
 check( 'mode Google : Google cité', false !== strpos( ( new PrivacyPolicy( $s ) )->text(), 'Google' ) );
 
@@ -1248,7 +1249,7 @@ $address = $geo->geocode( 'Rouen, Seine-Maritime' );
 check( 'geocode() inchangé : adresse seule', is_array( $address ) && '1.0999' === $address['long'] && ! isset( $address['address'] ) );
 check( 'introuvable : null, mis en cache', null === $geo->geocode_detailed( 'Atlantide' ) && $geo->is_cached( 'Atlantide' ) );
 check( 'texte sans lieu (vague, vide) : rien à demander à Photon', $geo->is_cached( 'Télétravail' ) && $geo->is_cached( ' (75) ' ) );
-check( 'version du cache : 5', '5' === PhotonGeocoder::CACHE_VERSION );
+check( 'version du cache : 4 (format inchangé en 1.4.1 : la mise à jour ne vide pas le cache)', '4' === PhotonGeocoder::CACHE_VERSION );
 check( 'écriture non latine : rien à demander à Photon', $geo->is_cached( '東京' ) && 2 === count( $urls ) );
 G2RD_Test_State::$http_responder = function ( $method, $url ) use ( &$urls ) {
 	$urls[] = $url;
@@ -1955,6 +1956,91 @@ update_post_meta(
 );
 $p = RestController::places( 900, (float) $d['lat'], (float) $d['lng'], '', true );
 check( 'carte : département revérifié (nom et boîte de la table), département inconnu écarté', 1 === count( $p ) && 'department' === $p[0]['type'] && 'Calvados' === $p[0]['label'] && '14' === $p[0]['department'] && $d['bbox'] === $p[0]['bbox'] && (float) $d['lng'] === $p[0]['lng'] );
+
+echo PHP_EOL . '45. Suggestions de villes (/suggest) et repli Nominatim' . PHP_EOL;
+list( $s ) = boot( array( 'provider' => Settings::PROVIDER_OSM ) );
+$geo = new PhotonGeocoder( $s );
+G2RD_Test_State::$http_responder = function ( $method, $url ) {
+	if ( false !== strpos( $url, 'nominatim' ) ) {
+		return array( 'response' => array( 'code' => 200 ), 'body' => '[]' );
+	}
+	return photon_reply(
+		array(
+			photon_feature( 'Rouen', 'place', 'city', 1.0999, 49.4432, array( 'state' => 'Normandie', 'country' => 'France' ) ),
+			photon_feature( 'Normandie', 'boundary', 'administrative', 0.11, 49.12, array( 'country' => 'France' ) ),
+			photon_feature( 'Rouen Gauche', 'place', 'suburb', 1.08, 49.43, array( 'state' => 'Normandie' ) ),
+			photon_feature( 'Roumare', 'place', 'village', 0.97, 49.51, array( 'state' => 'Normandie' ) ),
+		)
+	);
+};
+G2RD_Test_State::$http_calls = array();
+$sug = $geo->suggest( 'Rou' );
+check( 'suggestions : communes seulement (ni limite administrative ni quartier), comme l’autocomplétion de la 1.4.0', is_array( $sug ) && array( 'Rouen', 'Roumare' ) === array_map( function ( $f ) { return $f['properties']['name']; }, $sug ) );
+check( 'suggestions : 18 résultats demandés à Photon pour en garder 6 communes', 1 === count( G2RD_Test_State::$http_calls ) && false !== strpos( G2RD_Test_State::$http_calls[0], 'limit=18' ) );
+G2RD_Test_State::$http_calls      = array();
+G2RD_Test_State::$http_responder = function ( $method, $url ) {
+	if ( false !== strpos( $url, 'nominatim' ) ) {
+		return array( 'response' => array( 'code' => 200 ), 'body' => '[]' );
+	}
+	return array( 'response' => array( 'code' => 503 ), 'body' => '' );
+};
+$sug = $geo->suggest( 'Caen' );
+check( 'Photon en panne : erreur, jamais Nominatim pour l’autocomplétion (interdit par sa politique d’usage)', is_wp_error( $sug ) && 0 === count( array_filter( G2RD_Test_State::$http_calls, function ( $c ) { return false !== strpos( $c, 'nominatim' ); } ) ) );
+check( 'Photon en panne : drapeau posé', false !== get_transient( PhotonGeocoder::PHOTON_DOWN ) );
+G2RD_Test_State::$http_calls = array();
+$sug = $geo->suggest( 'Lyon' );
+check( 'drapeau posé : erreur immédiate, aucune requête', is_wp_error( $sug ) && array() === G2RD_Test_State::$http_calls );
+
+// Nominatim, repli du géocodage : une requête par seconde au plus (politique d'usage d'OpenStreetMap).
+G2RD_Test_State::$http_responder = function ( $method, $url ) {
+	return array( 'response' => array( 'code' => 200 ), 'body' => '[]' );
+};
+$start = microtime( true );
+$geo->geocode( 'Atlantide une' );
+$geo->geocode( 'Atlantide deux' );
+check( 'Nominatim : deux appels espacés d’une seconde au moins', microtime( true ) - $start >= 0.95 && 2 === count( array_filter( G2RD_Test_State::$http_calls, function ( $c ) { return false !== strpos( $c, 'nominatim' ); } ) ) );
+delete_transient( PhotonGeocoder::PHOTON_DOWN );
+
+$rest    = new RestController( $s );
+$request = function ( $q ) {
+	return new class( $q ) {
+		private $q;
+		public function __construct( $q ) {
+			$this->q = $q;
+		}
+		public function get_param( $name ) {
+			return 'q' === $name ? $this->q : null;
+		}
+	};
+};
+check( 'route ouverte en mode libre avec l’autocomplétion', true === $rest->can_suggest() );
+list( $g ) = boot( array( 'provider' => Settings::PROVIDER_GOOGLE ) );
+$closed    = ( new RestController( $g ) )->can_suggest();
+check( 'route fermée en mode Google : 404', is_wp_error( $closed ) && 404 === $closed->get_error_data()['status'] );
+list( $s ) = boot( array( 'provider' => Settings::PROVIDER_OSM ) );
+$rest      = new RestController( $s );
+G2RD_Test_State::$http_responder = function () {
+	return photon_reply( array( photon_feature( 'Brest', 'place', 'city', -4.4861, 48.3904, array( 'state' => 'Bretagne' ) ) ) );
+};
+$_SERVER['REMOTE_ADDR'] = '203.0.113.7';
+$out = $rest->suggest( $request( 'Brest' ) );
+check( 'réponse : entités au format Photon', is_array( $out ) && 'Brest' === $out['features'][0]['properties']['name'] );
+G2RD_Test_State::$http_responder = function () {
+	return array( 'response' => array( 'code' => 503 ), 'body' => '' );
+};
+$out = $rest->suggest( $request( 'Quimper' ) );
+check( 'Photon en panne : 503', is_wp_error( $out ) && 503 === $out->get_error_data()['status'] );
+delete_transient( PhotonGeocoder::PHOTON_DOWN );
+for ( $i = 0; $i < RestController::SUGGEST_LIMIT - 2; $i++ ) {
+	$rest->suggest( $request( 'Brest' ) );
+}
+G2RD_Test_State::$http_calls = array();
+$out = $rest->suggest( $request( 'Morlaix' ) );
+check( 'au-delà de ' . RestController::SUGGEST_LIMIT . ' recherches par minute et par adresse : 429, sans requête', is_wp_error( $out ) && 429 === $out->get_error_data()['status'] && array() === G2RD_Test_State::$http_calls );
+$_SERVER['REMOTE_ADDR'] = '203.0.113.8';
+check( 'autre adresse : non limitée', ! is_wp_error( $rest->suggest( $request( 'Brest' ) ) ) );
+unset( $_SERVER['REMOTE_ADDR'] );
+G2RD_Test_State::$http_responder = null;
 
 $results = $GLOBALS['g2rd_results'];
 echo PHP_EOL . sprintf( 'Résultat : %d réussis, %d échoués', $results['pass'], $results['fail'] ) . PHP_EOL;

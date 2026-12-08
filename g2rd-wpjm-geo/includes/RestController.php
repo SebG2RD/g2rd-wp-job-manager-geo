@@ -23,6 +23,7 @@ class RestController {
 	const REST_NAMESPACE = 'g2rd-wpjm-geo/v1';
 	const ROUTE          = '/jobs';
 	const SUGGEST_ROUTE  = '/suggest';
+	const SUGGEST_LIMIT  = 60; // Recherches par minute et par adresse IP : une saisie en demande une dizaine.
 	const MAX_PER_PAGE   = 500;
 	const CACHE_TTL      = 900; // 15 min ; WPJM invalide en plus sa « version » à chaque modification d'offre.
 
@@ -143,6 +144,10 @@ class RestController {
 	 * @return \WP_REST_Response|\WP_Error
 	 */
 	public function suggest( $request ) {
+		// Route publique : sans limite, elle servirait de relais gratuit vers Photon depuis l'adresse du serveur.
+		if ( ! self::within_suggest_limit() ) {
+			return new \WP_Error( 'g2rd_wpjm_geo_suggest_rate', __( 'Trop de recherches : réessayez dans une minute.', 'g2rd-wpjm-geo' ), array( 'status' => 429 ) );
+		}
 		$q        = trim( (string) $request->get_param( 'q' ) );
 		$geocoder = new PhotonGeocoder( $this->settings );
 		$features = $geocoder->suggest( $q );
@@ -151,6 +156,20 @@ class RestController {
 			return $features;
 		}
 		return rest_ensure_response( array( 'features' => $features ) );
+	}
+
+	/**
+	 * Compte la recherche dans la minute en cours pour l'adresse du visiteur.
+	 *
+	 * @return bool Faux au-delà de SUGGEST_LIMIT.
+	 */
+	private static function within_suggest_limit() {
+		// shortcut: adresse vue par PHP (REMOTE_ADDR) ; derrière un proxy inverse ou un CDN, les visiteurs partagent la limite. Lire l'en-tête du proxy si cela gêne.
+		$ip    = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
+		$key   = 'g2rd_wpjm_geo_sug_rate_' . md5( $ip . '|' . gmdate( 'YmdHi' ) );
+		$count = (int) get_transient( $key ) + 1;
+		set_transient( $key, $count, 2 * MINUTE_IN_SECONDS );
+		return $count <= self::SUGGEST_LIMIT;
 	}
 
 	/**

@@ -32,7 +32,7 @@ class PhotonGeocoder {
 	const MAX_LENGTH   = 200;
 	const MAX_RESPONSE = 262144;  // 256 Kio.
 
-	const CACHE_VERSION = '5'; // À incrémenter quand le choix du lieu, la clé ou le contenu du cache change (résultats gardés 30 jours).
+	const CACHE_VERSION = '4'; // À incrémenter quand le choix du lieu, la clé ou le contenu du cache change (résultats gardés 30 jours).
 
 	/**
 	 * Repli mondial quand l'instance Photon configurée ne répond pas.
@@ -44,6 +44,18 @@ class PhotonGeocoder {
 	 */
 	const PHOTON_DOWN     = 'g2rd_wpjm_geo_photon_skip';
 	const PHOTON_DOWN_TTL = 300;
+
+	/**
+	 * Valeurs osm_value proposées par l'autocomplétion.
+	 */
+	const SUGGEST_VALUES = array( 'city', 'town', 'village', 'municipality' );
+
+	/**
+	 * Instant du dernier appel à Nominatim dans cette requête PHP (politique d'usage : une requête par seconde au plus).
+	 *
+	 * @var float
+	 */
+	private static $nominatim_at = 0.0;
 
 	/**
 	 * Valeurs osm_value d'un lieu dont le nom est celui de la ville.
@@ -250,11 +262,21 @@ class PhotonGeocoder {
 			return $cached;
 		}
 
-		$lang     = self::language( get_locale() );
-		$features = $this->lookup_features( $cleaned, $lang, true, $limit, self::TIMEOUT_FAST );
+		$lang = self::language( get_locale() );
+		// Photon seulement : la politique d'usage de Nominatim interdit l'autocomplétion. Trois fois plus de
+		// résultats demandés, pour qu'il reste $limit communes une fois les quartiers et les limites retirés.
+		$features = $this->lookup_features( $cleaned, $lang, true, 3 * $limit, self::TIMEOUT_FAST, false );
 		if ( is_wp_error( $features ) ) {
 			return $features;
 		}
+		// Communes seulement, comme les filtres osm_tag de l'autocomplétion avant la 1.4.1.
+		$features = array_filter(
+			$features,
+			function ( $feature ) {
+				$props = ( is_array( $feature ) && isset( $feature['properties'] ) && is_array( $feature['properties'] ) ) ? $feature['properties'] : array();
+				return isset( $props['osm_key'], $props['osm_value'] ) && 'place' === $props['osm_key'] && in_array( $props['osm_value'], self::SUGGEST_VALUES, true );
+			}
+		);
 		$features = array_slice( array_values( $features ), 0, $limit );
 		set_transient( $key, $features, $features ? self::CACHE_TTL : self::MISS_TTL );
 		return $features;
@@ -502,9 +524,11 @@ class PhotonGeocoder {
 	 * @param bool   $filtered Filtre lieux / limites (Photon).
 	 * @param int    $limit    Nombre de résultats demandés.
 	 * @param float  $timeout  Délai Photon (Nominatim garde TIMEOUT).
+	 * @param bool   $fallback Repli Nominatim (géocodage seulement).
 	 * @return array<int,mixed>|\WP_Error
 	 */
-	private function lookup_features( $cleaned, $lang, $filtered, $limit, $timeout ) {
+	private function lookup_features( $cleaned, $lang, $filtered, $limit, $timeout, $fallback = true ) {
+		$error = new \WP_Error( 'g2rd_photon_down', __( 'Photon ne répond pas pour le moment.', 'g2rd-wpjm-geo' ) );
 		if ( ! get_transient( self::PHOTON_DOWN ) ) {
 			$features = $this->request( $this->base_url(), $cleaned, $lang, $filtered, $limit, $timeout );
 			if ( is_wp_error( $features ) && 'g2rd_photon_bad_request' === $features->get_error_code() ) {
@@ -515,8 +539,9 @@ class PhotonGeocoder {
 			}
 			// Timeout, HTTP, JSON ou config : on évite de retaper à la porte de Photon à chaque frappe.
 			set_transient( self::PHOTON_DOWN, 1, self::PHOTON_DOWN_TTL );
+			$error = $features;
 		}
-		return $this->request_nominatim( $cleaned, $lang, $limit );
+		return $fallback ? $this->request_nominatim( $cleaned, $lang, $limit ) : $error;
 	}
 
 	/**
@@ -540,6 +565,13 @@ class PhotonGeocoder {
 			'&',
 			PHP_QUERY_RFC3986
 		);
+
+		// shortcut: espacement tenu dans cette requête PHP seulement ; deux enregistrements simultanés peuvent se chevaucher. Suffisant pour un repli rare, à revoir avec un verrou si l'usage grandit.
+		$wait = self::$nominatim_at + 1.0 - microtime( true );
+		if ( $wait > 0 ) {
+			usleep( (int) ( $wait * 1000000 ) );
+		}
+		self::$nominatim_at = microtime( true );
 
 		$response = wp_safe_remote_get(
 			$url,

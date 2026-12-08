@@ -310,6 +310,9 @@ namespace {
 	function wp_remote_retrieve_body( $response ) {
 		return isset( $response['body'] ) ? $response['body'] : '';
 	}
+	function wp_unslash( $value ) {
+		return $value;
+	}
 	function plugin_basename( $file ) {
 		return basename( dirname( $file ) ) . '/' . basename( $file );
 	}
